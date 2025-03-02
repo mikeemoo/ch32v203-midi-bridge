@@ -83,6 +83,7 @@ void USBD_SetConfiguration(void)
   if (pInfo->Current_Configuration != 0)
   {
     bDeviceState = CONFIGURED;
+    printf("USB Device CONFIGURED\r\n");
   }
 }
 
@@ -96,6 +97,7 @@ void USBD_SetConfiguration(void)
 void USBD_SetDeviceAddress(void)
 {
   bDeviceState = ADDRESSED;
+  printf("USB Device ADDRESSED\r\n");
 }
 
 /*********************************************************************
@@ -174,6 +176,8 @@ void USBD_init(void)
  */
 void USBD_Reset(void)
 {
+  printf("USB Reset called\r\n");
+
   pInformation->Current_Configuration = 0;
   pInformation->Current_Feature = 0;
   pInformation->Current_Interface = 0;
@@ -187,19 +191,35 @@ void USBD_Reset(void)
   Clear_Status_Out(ENDP0);
   SetEPRxCount(ENDP0, Device_Property.MaxPacketSize);
   SetEPRxValid(ENDP0);
+  _ClearDTOG_RX(ENDP0);
+  _ClearDTOG_TX(ENDP0);
 
-  /* Initialize Endpoint 1 */
+  /* Initialize Endpoint 1 for MIDI */
+  printf("Configuring ENDP1 for MIDI\r\n");
+
+  /* Configure EP1 for BULK transfers */
   SetEPType(ENDP1, EP_BULK);
+
+  /* Configure EP1 for TX (IN) */
   SetEPTxAddr(ENDP1, ENDP1_TXADDR);
+  SetEPTxStatus(ENDP1, EP_TX_NAK);
+  _ClearDTOG_TX(ENDP1);
+
+/* Configure EP1 for RX (OUT) */
+/* We need to allocate a buffer for receiving data from host */
+/* Use the address right after the TX buffer */
+#define ENDP1_RXADDR (ENDP1_TXADDR + DEF_ENDP_SIZE_MIDI)
   SetEPRxAddr(ENDP1, ENDP1_RXADDR);
   SetEPRxCount(ENDP1, DEF_ENDP_SIZE_MIDI);
   SetEPRxStatus(ENDP1, EP_RX_VALID);
-  SetEPTxStatus(ENDP1, EP_TX_NAK);
+  _ClearDTOG_RX(ENDP1);
 
   /* Set this device to response on default address */
   SetDeviceAddress(0);
+  printf("Device address set to 0\r\n");
 
   bDeviceState = ATTACHED;
+  printf("Device state set to ATTACHED\r\n");
 
   USBD_Endp1_Busy = 0;
   USBD_Endp2_Busy = 0;

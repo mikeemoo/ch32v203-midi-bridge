@@ -26,8 +26,7 @@
 /* EP1  */
 /* tx buffer base address */
 #define ENDP1_TXADDR (0xC0)
-#define ENDP1_RXADDR (0x100)
-#define ENDP2_TXADDR (0x140)
+#define ENDP2_TXADDR (ENDP1_TXADDR + 0x10)
 
 /* ISTR events */
 /* IMR_MSK */
@@ -54,7 +53,7 @@
 #define EP6_IN_Callback NOP_Process
 #define EP7_IN_Callback NOP_Process
 
-// #define  EP1_OUT_Callback   NOP_Process
+#define EP1_OUT_Callback NOP_Process
 #define EP2_OUT_Callback NOP_Process
 #define EP3_OUT_Callback NOP_Process
 #define EP4_OUT_Callback NOP_Process
