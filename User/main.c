@@ -194,10 +194,17 @@ int main(void)
       if (host_to_device_ready && bDeviceState == CONFIGURED)
       {
         /* Send data to the device side */
-        if (USBD_ENDPx_DataUp(ENDP1, host_to_device_data, host_to_device_len) == READY)
+        uint8_t result = USBD_ENDPx_DataUp(ENDP1, host_to_device_data, host_to_device_len);
+
+        if (result == READY)
         {
           /* Data sent successfully */
           host_to_device_ready = 0;
+        }
+        else
+        {
+          /* Small delay to prevent tight loop if send fails */
+          Delay_Ms(1);
         }
       }
 
@@ -219,36 +226,50 @@ int main(void)
           RootHubDev.bType == USB_DEV_CLASS_AUDIO)
       {
         uint8_t index = RootHubDev.DeviceIndex;
-        uint8_t status = 0;
+        uint8_t sent = 0;
 
         /* Find the first OUT endpoint in the MIDI interface */
-        for (uint8_t intf_num = 0; intf_num < HostCtl[index].InterfaceNum; intf_num++)
+        for (uint8_t intf_num = 0; intf_num < HostCtl[index].InterfaceNum && !sent; intf_num++)
         {
-          for (uint8_t out_num = 0; out_num < HostCtl[index].Interface[intf_num].OutEndpNum; out_num++)
+          for (uint8_t out_num = 0; out_num < HostCtl[index].Interface[intf_num].OutEndpNum && !sent; out_num++)
           {
             /* Send data to the host */
-            status = USBFSH_SendEndpData(HostCtl[index].Interface[intf_num].OutEndpAddr[out_num],
-                                         &HostCtl[index].Interface[intf_num].OutEndpTog[out_num],
-                                         device_to_host_data, device_to_host_len);
+            uint8_t status = USBFSH_SendEndpData(HostCtl[index].Interface[intf_num].OutEndpAddr[out_num],
+                                                 &HostCtl[index].Interface[intf_num].OutEndpTog[out_num],
+                                                 device_to_host_data, device_to_host_len);
 
             if (status == ERR_SUCCESS)
             {
               /* Data sent successfully */
               device_to_host_ready = 0;
-              break;
+              sent = 1;
             }
           }
+        }
 
-          if (!device_to_host_ready)
-          {
-            break;
-          }
+        /* If we couldn't send the data, add a small delay */
+        if (!sent)
+        {
+          Delay_Ms(1);
         }
       }
     }
     else
     {
-      /* MIDI bridge not active - no LED activity */
+      /* MIDI bridge not active - reset all buffers and flags */
+      if (MIDI_Data_Pack_Full || MIDI_Data_Buffer_Full || Device_MIDI_Data_Ready ||
+          host_to_device_ready || device_to_host_ready)
+      {
+        memset(MIDI_Data_Pack, 0, sizeof(MIDI_Data_Pack));
+        memset(MIDI_Data_Buffer, 0, sizeof(MIDI_Data_Buffer));
+        memset(Device_MIDI_Data, 0, sizeof(Device_MIDI_Data));
+        MIDI_Data_Pack_Full = 0;
+        MIDI_Data_Buffer_Full = 0;
+        MIDI_Data_State = 0;
+        Device_MIDI_Data_Ready = 0;
+        host_to_device_ready = 0;
+        device_to_host_ready = 0;
+      }
     }
   }
 }

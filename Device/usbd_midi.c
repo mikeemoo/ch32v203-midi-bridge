@@ -39,26 +39,28 @@ uint8_t Device_MIDI_Data_Ready = 0;    // Flag indicating data is ready to send
  */
 void MIDI_ProcessPacket(uint8_t *buf, uint16_t len)
 {
-  /* Store MIDI data in buffer for forwarding */
-  if (len > 0 && len <= 64)
+  /* Validate input parameters */
+  if (buf == NULL || len == 0 || len > 64)
   {
-    if (MIDI_Data_State)
-    {
-      for (uint16_t i = 0; i < len; i++)
-      {
-        MIDI_Data_Pack[i] = buf[i];
-      }
-      MIDI_Data_Pack_Full = 1;
-    }
-    else
-    {
-      for (uint16_t i = 0; i < len; i++)
-      {
-        MIDI_Data_Buffer[i] = buf[i];
-      }
-      MIDI_Data_Buffer_Full = 1;
-    }
+    return;
   }
+
+  /* Simple double-buffering approach */
+  if (!MIDI_Data_Pack_Full)
+  {
+    /* Primary buffer is available */
+    memset(MIDI_Data_Pack, 0, sizeof(MIDI_Data_Pack));
+    memcpy(MIDI_Data_Pack, buf, len);
+    MIDI_Data_Pack_Full = 1;
+  }
+  else if (!MIDI_Data_Buffer_Full)
+  {
+    /* Secondary buffer is available */
+    memset(MIDI_Data_Buffer, 0, sizeof(MIDI_Data_Buffer));
+    memcpy(MIDI_Data_Buffer, buf, len);
+    MIDI_Data_Buffer_Full = 1;
+  }
+  /* If both buffers are full, we have to drop this packet */
 }
 
 /*********************************************************************
@@ -93,17 +95,25 @@ uint8_t MIDI_SendPacket(uint8_t *data, uint16_t len)
  */
 void MIDI_PrepareDeviceData(uint8_t *data, uint16_t len)
 {
-  if (len > 0 && len <= 64 && !Device_MIDI_Data_Ready)
+  /* Validate input parameters */
+  if (data == NULL || len == 0 || len > 64)
   {
+    return;
+  }
+
+  /* Only proceed if the device buffer is not already full */
+  if (!Device_MIDI_Data_Ready)
+  {
+    /* Clear buffer first to ensure no stale data */
+    memset(Device_MIDI_Data, 0, sizeof(Device_MIDI_Data));
+
     /* Copy data to device buffer */
-    for (uint16_t i = 0; i < len; i++)
-    {
-      Device_MIDI_Data[i] = data[i];
-    }
+    memcpy(Device_MIDI_Data, data, len);
 
     /* Set flag indicating data is ready to send */
     Device_MIDI_Data_Ready = 1;
   }
+  /* If buffer is full, we have to drop this packet */
 }
 
 /*********************************************************************
@@ -118,16 +128,22 @@ void MIDI_PrepareDeviceData(uint8_t *data, uint16_t len)
  */
 uint8_t MIDI_GetDeviceData(uint8_t *data, uint16_t *len)
 {
+  /* Validate input parameters */
+  if (data == NULL || len == NULL)
+  {
+    return 0;
+  }
+
   if (Device_MIDI_Data_Ready)
   {
     /* Copy data to output buffer */
-    for (uint16_t i = 0; i < 64; i++)
-    {
-      data[i] = Device_MIDI_Data[i];
-    }
+    memcpy(data, Device_MIDI_Data, sizeof(Device_MIDI_Data));
 
-    /* Set length */
-    *len = 64;
+    /* Set length - we always use the full buffer size for simplicity */
+    *len = sizeof(Device_MIDI_Data);
+
+    /* Clear the source buffer */
+    memset(Device_MIDI_Data, 0, sizeof(Device_MIDI_Data));
 
     /* Clear flag */
     Device_MIDI_Data_Ready = 0;
