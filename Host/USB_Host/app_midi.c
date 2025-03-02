@@ -12,6 +12,7 @@
 /* Header File */
 #include "usb_host_config.h"
 #include "usbd_midi.h"
+#include "main.h"
 
 /*******************************************************************************/
 /* Variable Definition */
@@ -145,6 +146,48 @@ void TIM3_IRQHandler_Real(void)
 }
 
 /*********************************************************************
+ * @fn      Check_For_MIDI_Interface
+ *
+ * @brief   Manually check for MIDI interfaces in the configuration descriptor
+ *
+ * @param   pcfg_buf - Configuration descriptor buffer
+ *          len - Length of the configuration descriptor
+ *
+ * @return  1 if MIDI interface found, 0 otherwise
+ */
+uint8_t Check_For_MIDI_Interface(uint8_t *pcfg_buf, uint16_t len)
+{
+  uint16_t i = 0;
+
+  /* Scan through the entire configuration descriptor */
+  while (i < len)
+  {
+    /* Check if this is an interface descriptor */
+    if (pcfg_buf[i + 1] == DEF_DECR_INTERFACE)
+    {
+      /* Check if this is an Audio class interface */
+      if (pcfg_buf[i + 5] == 0x01) // Audio class
+      {
+        /* Check if this is a MIDI Streaming subclass */
+        if (pcfg_buf[i + 6] == 0x03) // MIDI Streaming subclass
+        {
+          return 1; // MIDI interface found
+        }
+      }
+    }
+
+    /* Move to the next descriptor */
+    if (pcfg_buf[i] == 0) // Invalid descriptor length
+    {
+      break;
+    }
+    i += pcfg_buf[i]; // Move to next descriptor
+  }
+
+  return 0; // No MIDI interface found
+}
+
+/*********************************************************************
  * @fn      USBH_AnalyseType
  *
  * @brief   Simply analyze USB device type.
@@ -158,9 +201,20 @@ void TIM3_IRQHandler_Real(void)
 void USBH_AnalyseType(uint8_t *pdev_buf, uint8_t *pcfg_buf, uint8_t *ptype)
 {
   uint8_t dv_cls, if_cls;
+  uint16_t cfg_len;
 
-  dv_cls = ((USB_DEV_DESCR *)pdev_buf)->bDeviceClass;
-  if_cls = ((USB_CFG_DESCR_LONG *)pcfg_buf)->itf_descr.bInterfaceClass;
+  dv_cls = pdev_buf[4];                       // bDeviceClass
+  if_cls = pcfg_buf[14];                      // First interface class
+  cfg_len = pcfg_buf[2] + (pcfg_buf[3] << 8); // wTotalLength
+
+  /* Check for MIDI interface first - this is our priority */
+  if (Check_For_MIDI_Interface(pcfg_buf, cfg_len))
+  {
+    *ptype = USB_DEV_CLASS_AUDIO;
+    return;
+  }
+
+  /* If no MIDI interface found, check standard device classes */
   if ((dv_cls == USB_DEV_CLASS_STORAGE) || (if_cls == USB_DEV_CLASS_STORAGE))
   {
     *ptype = USB_DEV_CLASS_STORAGE;
@@ -351,6 +405,7 @@ uint8_t MIDI_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
   uint8_t s = 0;
   uint16_t i;
   uint8_t num, innum, outnum;
+  uint8_t midi_interface_found = 0;
 
   num = 0;
   for (i = 0; i < (Com_Buf[2] + ((uint16_t)Com_Buf[3] << 8));)
@@ -358,13 +413,13 @@ uint8_t MIDI_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
     if (Com_Buf[i + 1] == DEF_DECR_CONFIG)
     {
       /* Save the number of interface of the USB device, only up to 4 */
-      if (((USB_CFG_DESCR *)(&Com_Buf[i]))->bNumInterfaces > DEF_INTERFACE_NUM_MAX)
+      if (Com_Buf[i + 2] > DEF_INTERFACE_NUM_MAX)
       {
         HostCtl[index].InterfaceNum = DEF_INTERFACE_NUM_MAX;
       }
       else
       {
-        HostCtl[index].InterfaceNum = ((USB_CFG_DESCR *)(&Com_Buf[i]))->bNumInterfaces;
+        HostCtl[index].InterfaceNum = Com_Buf[i + 4];
       }
       i += Com_Buf[i];
     }
@@ -374,12 +429,20 @@ uint8_t MIDI_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
       {
         return s;
       }
-      if (((USB_ITF_DESCR *)(&Com_Buf[i]))->bInterfaceClass == 0x01) // Audio class
+
+      /* Check for Audio class interface */
+      if (Com_Buf[i + 5] == 0x01) // Audio class
       {
-        if (((USB_ITF_DESCR *)(&Com_Buf[i]))->bInterfaceSubClass == 0x03) // MIDI Streaming
+        /* Check for MIDI Streaming subclass */
+        if (Com_Buf[i + 6] == 0x03) // MIDI Streaming subclass
         {
           HostCtl[index].Interface[num].Type = DEC_MIDI;
           s = ERR_SUCCESS;
+          midi_interface_found = 1;
+
+          /* Force device type to AUDIO */
+          RootHubDev.bType = USB_DEV_CLASS_AUDIO;
+
           i += Com_Buf[i];
           innum = 0;
           outnum = 0;
@@ -395,14 +458,13 @@ uint8_t MIDI_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
               if (Com_Buf[i + 1] == DEF_DECR_ENDPOINT)
               {
                 /* Save endpoint related information (endpoint address, attribute, max packet size, polling interval) */
-                if (((USB_ENDP_DESCR *)(&Com_Buf[i]))->bEndpointAddress & 0x80)
+                if (Com_Buf[i + 2] & 0x80)
                 {
                   /* IN */
-                  HostCtl[index].Interface[num].InEndpAddr[innum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bEndpointAddress & 0x0F;
-                  HostCtl[index].Interface[num].InEndpType[innum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bmAttributes;
-                  HostCtl[index].Interface[num].InEndpSize[innum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->wMaxPacketSizeL +
-                                                                    (uint16_t)((((USB_ENDP_DESCR *)(&Com_Buf[i]))->wMaxPacketSizeH) << 8);
-                  HostCtl[index].Interface[num].InEndpInterval[innum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bInterval;
+                  HostCtl[index].Interface[num].InEndpAddr[innum] = Com_Buf[i + 2] & 0x0F;
+                  HostCtl[index].Interface[num].InEndpType[innum] = Com_Buf[i + 3];
+                  HostCtl[index].Interface[num].InEndpSize[innum] = Com_Buf[i + 4] + (uint16_t)(Com_Buf[i + 5] << 8);
+                  HostCtl[index].Interface[num].InEndpInterval[innum] = Com_Buf[i + 6];
                   HostCtl[index].Interface[num].InEndpNum++;
 
                   innum++;
@@ -410,10 +472,9 @@ uint8_t MIDI_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
                 else
                 {
                   /* OUT */
-                  HostCtl[index].Interface[num].OutEndpAddr[outnum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bEndpointAddress & 0x0f;
-                  HostCtl[index].Interface[num].OutEndpType[outnum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bmAttributes;
-                  HostCtl[index].Interface[num].OutEndpSize[outnum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->wMaxPacketSizeL +
-                                                                      (uint16_t)((((USB_ENDP_DESCR *)(&Com_Buf[i]))->wMaxPacketSizeH) << 8);
+                  HostCtl[index].Interface[num].OutEndpAddr[outnum] = Com_Buf[i + 2] & 0x0f;
+                  HostCtl[index].Interface[num].OutEndpType[outnum] = Com_Buf[i + 3];
+                  HostCtl[index].Interface[num].OutEndpSize[outnum] = Com_Buf[i + 4] + (uint16_t)(Com_Buf[i + 5] << 8);
                   HostCtl[index].Interface[num].OutEndpNum++;
 
                   outnum++;
@@ -439,8 +500,6 @@ uint8_t MIDI_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
         /* USB device type unknown */
         HostCtl[index].Interface[num].Type = DEC_UNKNOW;
         i += Com_Buf[i];
-
-        break;
       }
 
       num++;
@@ -449,6 +508,12 @@ uint8_t MIDI_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
     {
       i += Com_Buf[i];
     }
+  }
+
+  /* If we found a MIDI interface, force the device type to AUDIO */
+  if (midi_interface_found)
+  {
+    RootHubDev.bType = USB_DEV_CLASS_AUDIO;
   }
 
   return s;
@@ -659,25 +724,26 @@ void USBH_MainDeal(void)
                                    &HostCtl[index].Interface[intf_num].InEndpTog[in_num], Com_Buf, &len);
             if (s == ERR_SUCCESS)
             {
-              // Debug print
-              printf("MIDI IN: ");
-              for (i = 0; i < len; i++)
+              // Store MIDI data in buffer
+              if (MIDI_Data_State)
               {
-                printf("%02X ", Com_Buf[i]);
-
-                // Store MIDI data in buffer
-                if (MIDI_Data_State)
+                for (i = 0; i < len; i++)
                 {
                   MIDI_Data_Buffer[i] = Com_Buf[i];
-                  MIDI_Data_Buffer_Full = 1;
                 }
-                else
+                MIDI_Data_Buffer_Full = 1;
+              }
+              else
+              {
+                for (i = 0; i < len; i++)
                 {
                   MIDI_Data_Pack[i] = Com_Buf[i];
-                  MIDI_Data_Pack_Full = 1;
                 }
+                MIDI_Data_Pack_Full = 1;
               }
-              printf("\r\n");
+
+              // Process MIDI data for LED blinking
+              Process_MIDI_Data(Com_Buf, len);
             }
             else if (s == ERR_USB_DISCON)
             {
@@ -696,11 +762,7 @@ void USBH_MainDeal(void)
                 s = USBD_ENDPx_DataUp(ENDP1, MIDI_Data_Pack, len);
               }
 
-              if (s == NoREADY)
-              {
-                printf("Busy \r\n");
-              }
-              else
+              if (s != NoREADY)
               {
                 if (MIDI_Data_State)
                 {

@@ -8,14 +8,10 @@
  * Copyright (c) 2021 Nanjing Qinheng Microelectronics Co., Ltd.
  *******************************************************************************/
 
-#include "debug.h"
-#include "usb_lib.h"
-#include "usb_desc.h"
-#include "usb_pwr.h"
-#include "usb_prop.h"
-#include "usbd_composite_km.h"
-#include "usb_host_config.h"
-#include "hw_config.h"
+#include "main.h"
+
+/* Global variables for MIDI note detection */
+volatile uint8_t midi_note_received = 0;
 
 /*********************************************************************
  * @fn      LED_Init
@@ -38,52 +34,92 @@ void LED_Init(void)
 }
 
 /*********************************************************************
- * @fn      MIDI_SendTestMessage
+ * @fn      Process_MIDI_Data
  *
- * @brief   Send a test MIDI note message to verify MIDI functionality.
+ * @brief   Process MIDI data from host to check for note messages
+ *
+ * @param   data - MIDI data buffer
+ *          len - Data length
  *
  * @return  none
  */
-void MIDI_SendTestMessage(void)
+void Process_MIDI_Data(uint8_t *data, uint16_t len)
 {
-  static uint8_t note = 60; // Middle C
-  static uint8_t velocity = 127;
-  static uint8_t noteState = 0; // 0 = note off, 1 = note on
-  uint8_t midiMsg[4];
-
-  // MIDI message format for USB MIDI:
-  // Byte 0: Cable Number (0-15) in upper nibble, Code Index Number (CIN) in lower nibble
-  // Byte 1: MIDI status byte
-  // Byte 2: MIDI data byte 1
-  // Byte 3: MIDI data byte 2
-
-  if (noteState == 0)
+  /* Set flag for any data received - we'll blink the LED for any activity */
+  if (len > 0)
   {
-    // Note On message
-    midiMsg[0] = 0x09; // Cable 0, Note On (CIN = 9)
-    midiMsg[1] = 0x90; // Note On channel 1
-    midiMsg[2] = note;
-    midiMsg[3] = velocity;
-    noteState = 1;
-    printf("MIDI Test: Note On - Note: %d, Velocity: %d\r\n", note, velocity);
+    midi_note_received = 1;
   }
-  else
+}
+
+/*********************************************************************
+ * @fn      Test_LED
+ *
+ * @brief   Test LED functionality
+ *
+ * @return  none
+ */
+void Test_LED(void)
+{
+  /* Simple test pattern to verify LED is working */
+  for (int i = 0; i < 5; i++)
   {
-    // Note Off message
-    midiMsg[0] = 0x08; // Cable 0, Note Off (CIN = 8)
-    midiMsg[1] = 0x80; // Note Off channel 1
-    midiMsg[2] = note;
-    midiMsg[3] = 0;
-    noteState = 0;
+    GPIO_SetBits(GPIOA, GPIO_Pin_15);
+    Delay_Ms(100);
+    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+    Delay_Ms(100);
+  }
+}
 
-    // Change note for next time (cycle through an octave)
-    note = 60 + ((note - 60 + 1) % 12);
-    printf("MIDI Test: Note Off - Note: %d\r\n", note - 1);
+/*********************************************************************
+ * @fn      Display_Device_Type
+ *
+ * @brief   Display device type using LED patterns
+ *
+ * @param   device_type - USB device type
+ *
+ * @return  none
+ */
+void Display_Device_Type(uint8_t device_type)
+{
+  /* First turn LED off to signal start of indicator */
+  GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+  Delay_Ms(1000);
+
+  /* Display device type with a simple long duration */
+  switch (device_type)
+  {
+  case USB_DEV_CLASS_AUDIO: // Audio/MIDI device
+    /* 5 seconds on for Audio/MIDI */
+    GPIO_SetBits(GPIOA, GPIO_Pin_15);
+    Delay_Ms(5000);
+    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+    break;
+
+  case USB_DEV_CLASS_HID: // HID device
+    /* 10 seconds on for HID */
+    GPIO_SetBits(GPIOA, GPIO_Pin_15);
+    Delay_Ms(10000);
+    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+    break;
+
+  case USB_DEV_CLASS_STORAGE: // Storage device
+    /* 15 seconds on for Storage */
+    GPIO_SetBits(GPIOA, GPIO_Pin_15);
+    Delay_Ms(15000);
+    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+    break;
+
+  default: // Unknown or other device type
+    /* 20 seconds on for Unknown */
+    GPIO_SetBits(GPIOA, GPIO_Pin_15);
+    Delay_Ms(20000);
+    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+    break;
   }
 
-  // Send the MIDI message
-  USB_SIL_Write(EP1_IN, midiMsg, 4);
-  SetEPTxValid(ENDP1);
+  /* Pause before returning to normal operation */
+  Delay_Ms(1000);
 }
 
 /*********************************************************************
@@ -100,80 +136,114 @@ int main(void)
   USART_Printf_Init(115200);
   LED_Init();
 
-  printf("\r\n==== USB MIDI Device ====\r\n");
-  printf("VID: 0x1A86, PID: 0xFE00\r\n");
+  /* Test LED at startup */
+  Test_LED();
 
-  /* Turn LED off at startup */
+  /* Turn LED off after test */
   GPIO_ResetBits(GPIOA, GPIO_Pin_15);
 
-  /* Initialize timer for Keyboard and mouse scan timing */
+  /* Initialize timer for USB host timing */
   TIM3_Init(1, SystemCoreClock / 10000 - 1);
 
   /* USB initialization */
-  printf("Initializing USB...\r\n");
   Set_USBConfig();
 
   /* Reset USB port to ensure proper detection */
-  printf("Resetting USB port...\r\n");
   USB_Port_Set(DISABLE, DISABLE);
   Delay_Ms(20);
   USB_Port_Set(ENABLE, ENABLE);
 
-  printf("Initializing USB core...\r\n");
   USB_Init();
-
-  printf("Configuring USB interrupts...\r\n");
   USB_Interrupts_Config();
 
-  printf("Waiting for USB enumeration...\r\n");
-  printf("Current USB state: %d\r\n", bDeviceState);
-
-  /* Wait for USB configuration - no LED patterns, just wait */
+  /* Wait for USB configuration */
   while (bDeviceState != CONFIGURED)
   {
-    /* Just wait for configuration */
     Delay_Ms(100);
-
-    /* Periodically print the current state */
-    static uint8_t lastState = 0xFF;
-    if (lastState != bDeviceState)
-    {
-      printf("USB state changed to: %d\r\n", bDeviceState);
-      lastState = bDeviceState;
-    }
   }
 
-  printf("USB Device CONFIGURED! Starting main loop.\r\n");
-
-  /* Turn LED on when USB is configured */
-  GPIO_SetBits(GPIOA, GPIO_Pin_15);
-
+  /* Initialize USB host */
   USBFS_RCC_Init();
   USBFS_Host_Init(ENABLE);
   memset(&RootHubDev.bStatus, 0, sizeof(ROOT_HUB_DEVICE));
   memset(&HostCtl[DEF_USBFS_PORT_INDEX * DEF_ONE_USB_SUP_DEV_TOTAL].InterfaceNum, 0, DEF_ONE_USB_SUP_DEV_TOTAL * sizeof(HOST_CTL));
 
+  uint8_t last_status = 0xFF; // Initialize to invalid value to force first display
+  uint8_t last_type = 0xFF;   // Initialize to invalid value to force first display
+  uint8_t display_type = 0;   // Flag to indicate when to display device type
+
   while (1)
   {
     if (bDeviceState == CONFIGURED)
     {
+      /* Process USB host tasks */
       USBH_MainDeal();
 
-      /* Simple heartbeat blink when configured */
-      GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-      Delay_Ms(50);
-      GPIO_SetBits(GPIOA, GPIO_Pin_15);
+      /* Check if device status or type has changed */
+      if (RootHubDev.bStatus != last_status || RootHubDev.bType != last_type)
+      {
+        /* If device is newly connected and enumerated */
+        if (RootHubDev.bStatus >= ROOT_DEV_SUCCESS &&
+            (last_status < ROOT_DEV_SUCCESS || last_type != RootHubDev.bType))
+        {
+          display_type = 1; // Display device type
+        }
 
-      /* Send a MIDI test message every second */
-      MIDI_SendTestMessage();
-      Delay_Ms(500); // 500ms delay between note on/off
+        last_status = RootHubDev.bStatus;
+        last_type = RootHubDev.bType;
+      }
+
+      /* Display device type using LED if needed */
+      if (display_type)
+      {
+        Display_Device_Type(RootHubDev.bType);
+        display_type = 0;
+      }
+
+      /* Check USB host connection state */
+      if (RootHubDev.bStatus >= ROOT_DEV_SUCCESS)
+      {
+        /* Device connected and enumerated successfully */
+        if (RootHubDev.bType == USB_DEV_CLASS_AUDIO)
+        {
+          /* MIDI device detected - LED on */
+          GPIO_SetBits(GPIOA, GPIO_Pin_15);
+        }
+        else
+        {
+          /* Non-MIDI device detected - LED off */
+          GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+        }
+      }
+      else
+      {
+        /* No device or not enumerated - LED off */
+        GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+      }
+
+      /* Check if MIDI note was received */
+      if (midi_note_received)
+      {
+        /* MIDI note received - toggle LED */
+        GPIO_WriteBit(GPIOA, GPIO_Pin_15, (BitAction)!GPIO_ReadOutputDataBit(GPIOA, GPIO_Pin_15));
+
+        /* Reset flag */
+        midi_note_received = 0;
+
+        /* Small delay to make toggle visible */
+        Delay_Ms(100);
+      }
+      else
+      {
+        /* Small delay to prevent CPU hogging */
+        Delay_Ms(10);
+      }
     }
     else
     {
-      /* If USB becomes unconfigured after being configured, turn LED off */
+      /* USB device not configured - LED off */
       GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-      printf("USB Device disconnected! State: %d\r\n", bDeviceState);
-      Delay_Ms(1000);
+      Delay_Ms(500);
     }
   }
 }

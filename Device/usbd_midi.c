@@ -11,6 +11,7 @@
 /*******************************************************************************/
 /* Header Files */
 #include "usbd_midi.h"
+#include "main.h"
 
 /*******************************************************************************/
 /* Variable Definition */
@@ -34,30 +35,28 @@ uint8_t MIDI_Data_State = 0;           // Current MIDI buffer
  */
 void MIDI_ProcessPacket(uint8_t *buf, uint16_t len)
 {
-  // Print MIDI data for debugging
-  printf("MIDI OUT: ");
-  for (uint16_t i = 0; i < len; i++)
-  {
-    printf("%02X ", buf[i]);
-  }
-  printf("\r\n");
+  /* Process MIDI data for LED blinking - do this first */
+  Process_MIDI_Data(buf, len);
 
-  // Store MIDI data in buffer
-  if (MIDI_Data_State)
+  /* Store MIDI data in buffer for forwarding */
+  if (len > 0 && len <= 64)
   {
-    for (uint16_t i = 0; i < len && i < 64; i++)
+    if (MIDI_Data_State)
     {
-      MIDI_Data_Pack[i] = buf[i];
+      for (uint16_t i = 0; i < len; i++)
+      {
+        MIDI_Data_Pack[i] = buf[i];
+      }
+      MIDI_Data_Pack_Full = 1;
     }
-    MIDI_Data_Pack_Full = 1;
-  }
-  else
-  {
-    for (uint16_t i = 0; i < len && i < 64; i++)
+    else
     {
-      MIDI_Data_Buffer[i] = buf[i];
+      for (uint16_t i = 0; i < len; i++)
+      {
+        MIDI_Data_Buffer[i] = buf[i];
+      }
+      MIDI_Data_Buffer_Full = 1;
     }
-    MIDI_Data_Buffer_Full = 1;
   }
 }
 
@@ -74,15 +73,6 @@ void MIDI_ProcessPacket(uint8_t *buf, uint16_t len)
 uint8_t MIDI_SendPacket(uint8_t *data, uint16_t len)
 {
   uint8_t status;
-  uint16_t i;
-
-  // Debug print
-  printf("MIDI IN: ");
-  for (i = 0; i < len; i++)
-  {
-    printf("%02X ", data[i]);
-  }
-  printf("\r\n");
 
   // Send MIDI data to the host
   status = USBD_ENDPx_DataUp(ENDP1, data, len);
