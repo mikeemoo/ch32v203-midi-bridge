@@ -3,7 +3,7 @@
  * Author             : WCH
  * Version            : V1.0.0
  * Date               : 2022/09/01
- * Description        : The USB host operates the keyboard and mouse.
+ * Description        : The USB host operates the MIDI device.
  *********************************************************************************
  * Copyright (c) 2021 Nanjing Qinheng Microelectronics Co., Ltd.
  *******************************************************************************/
@@ -11,19 +11,19 @@
 /********************************************************************************/
 /* Header File */
 #include "usb_host_config.h"
-#include "usbd_composite_km.h"
+#include "usbd_midi.h"
 
 /*******************************************************************************/
 /* Variable Definition */
-uint8_t DevDesc_Buf[18];                    // Device Descriptor Buffer
-uint8_t Com_Buf[DEF_COM_BUF_LEN];           // General Buffer
-uint8_t KB_Data_Pack[8] = {0x00};           // Primary HID buffer
-uint8_t KB_Data_Buffer[8] = {0x00};         // Secondary HID buffer
-uint8_t KB_Data_Pack_Full = 0;              // Primary HID buffer state
-uint8_t KB_Data_Buffer_Full = 0;            // Secondary HID buffer state
-uint8_t KB_Data_State = 0;                  // Current HID buffer
-volatile uint8_t KB_LED_Last_Status = 0x00; // Keyboard LED Last Result
-uint8_t scroll_lock_led = 0;                // Scroll lock LED state
+uint8_t DevDesc_Buf[18];          // Device Descriptor Buffer
+uint8_t Com_Buf[DEF_COM_BUF_LEN]; // General Buffer
+
+// Use extern to reference the variables defined in usbd_midi.c
+extern uint8_t MIDI_Data_Pack[64];    // Primary MIDI buffer
+extern uint8_t MIDI_Data_Buffer[64];  // Secondary MIDI buffer
+extern uint8_t MIDI_Data_Pack_Full;   // Primary MIDI buffer state
+extern uint8_t MIDI_Data_Buffer_Full; // Secondary MIDI buffer state
+extern uint8_t MIDI_Data_State;       // Current MIDI buffer
 
 struct _ROOT_HUB_DEVICE RootHubDev;
 struct __HOST_CTL HostCtl[DEF_TOTAL_ROOT_HUB * DEF_ONE_USB_SUP_DEV_TOTAL];
@@ -35,7 +35,7 @@ void TIM3_IRQHandler(void) __attribute__((naked));
 /*********************************************************************
  * @fn      TIM3_Init
  *
- * @brief   Initialize timer3 for getting keyboard and mouse data.
+ * @brief   Initialize timer3 for getting MIDI data.
  *
  * @param   arr - The specific period value.
  *          psc - The specifies prescaler value.
@@ -104,11 +104,11 @@ void TIM3_IRQHandler_Real(void)
     /* Clear interrupt flag */
     TIM_ClearITPendingBit(TIM3, TIM_IT_Update);
 
-    /* USB HID Device Input Endpoint Timing */
+    /* USB MIDI Device Input Endpoint Timing */
     if (RootHubDev.bStatus >= ROOT_DEV_SUCCESS)
     {
       index = RootHubDev.DeviceIndex;
-      if (RootHubDev.bType == USB_DEV_CLASS_HID)
+      if (RootHubDev.bType == USB_DEV_CLASS_AUDIO)
       {
         for (intf_num = 0; intf_num < HostCtl[index].InterfaceNum; intf_num++)
         {
@@ -127,7 +127,7 @@ void TIM3_IRQHandler_Real(void)
           {
             index = RootHubDev.Device[hub_port].DeviceIndex;
 
-            if (RootHubDev.Device[hub_port].bType == USB_DEV_CLASS_HID)
+            if (RootHubDev.Device[hub_port].bType == USB_DEV_CLASS_AUDIO)
             {
               for (intf_num = 0; intf_num < HostCtl[index].InterfaceNum; intf_num++)
               {
@@ -159,8 +159,8 @@ void USBH_AnalyseType(uint8_t *pdev_buf, uint8_t *pcfg_buf, uint8_t *ptype)
 {
   uint8_t dv_cls, if_cls;
 
-  dv_cls = ((PUSB_DEV_DESCR)pdev_buf)->bDeviceClass;
-  if_cls = ((PUSB_CFG_DESCR_LONG)pcfg_buf)->itf_descr.bInterfaceClass;
+  dv_cls = ((USB_DEV_DESCR *)pdev_buf)->bDeviceClass;
+  if_cls = ((USB_CFG_DESCR_LONG *)pcfg_buf)->itf_descr.bInterfaceClass;
   if ((dv_cls == USB_DEV_CLASS_STORAGE) || (if_cls == USB_DEV_CLASS_STORAGE))
   {
     *ptype = USB_DEV_CLASS_STORAGE;
@@ -176,6 +176,10 @@ void USBH_AnalyseType(uint8_t *pdev_buf, uint8_t *pcfg_buf, uint8_t *ptype)
   else if ((dv_cls == USB_DEV_CLASS_HUB) || (if_cls == USB_DEV_CLASS_HUB))
   {
     *ptype = USB_DEV_CLASS_HUB;
+  }
+  else if ((dv_cls == USB_DEV_CLASS_AUDIO) || (if_cls == USB_DEV_CLASS_AUDIO))
+  {
+    *ptype = USB_DEV_CLASS_AUDIO;
   }
   else
   {
@@ -286,7 +290,7 @@ ENUM_START:
   s = USBFSH_GetConfigDescr(RootHubDev.bEp0MaxPks, Com_Buf, DEF_COM_BUF_LEN, &len);
   if (s == ERR_SUCCESS)
   {
-    cfg_val = ((PUSB_CFG_DESCR)Com_Buf)->bConfigurationValue;
+    cfg_val = ((USB_CFG_DESCR *)Com_Buf)->bConfigurationValue;
 
     /* Print USB device configuration descriptor  */
 #if DEF_DEBUG_PRINTF
@@ -334,15 +338,15 @@ ENUM_START:
 }
 
 /*********************************************************************
- * @fn      KM_AnalyzeConfigDesc
+ * @fn      MIDI_AnalyzeConfigDesc
  *
- * @brief   Analyze keyboard and mouse configuration descriptor.
+ * @brief   Analyze MIDI configuration descriptor.
  *
  * @para    index: USB host port
  *
  * @return  The result of the analysis.
  */
-uint8_t KM_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
+uint8_t MIDI_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
 {
   uint8_t s = 0;
   uint16_t i;
@@ -354,13 +358,13 @@ uint8_t KM_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
     if (Com_Buf[i + 1] == DEF_DECR_CONFIG)
     {
       /* Save the number of interface of the USB device, only up to 4 */
-      if (((PUSB_CFG_DESCR)(&Com_Buf[i]))->bNumInterfaces > DEF_INTERFACE_NUM_MAX)
+      if (((USB_CFG_DESCR *)(&Com_Buf[i]))->bNumInterfaces > DEF_INTERFACE_NUM_MAX)
       {
         HostCtl[index].InterfaceNum = DEF_INTERFACE_NUM_MAX;
       }
       else
       {
-        HostCtl[index].InterfaceNum = ((PUSB_CFG_DESCR)(&Com_Buf[i]))->bNumInterfaces;
+        HostCtl[index].InterfaceNum = ((USB_CFG_DESCR *)(&Com_Buf[i]))->bNumInterfaces;
       }
       i += Com_Buf[i];
     }
@@ -370,22 +374,11 @@ uint8_t KM_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
       {
         return s;
       }
-      if (((PUSB_ITF_DESCR)(&Com_Buf[i]))->bInterfaceClass == 0x03)
+      if (((USB_ITF_DESCR *)(&Com_Buf[i]))->bInterfaceClass == 0x01) // Audio class
       {
-        /* HID devices (such as USB keyboard and mouse) */
-        if (((PUSB_ITF_DESCR)(&Com_Buf[i]))->bInterfaceSubClass <= 0x01 &&
-            ((PUSB_ITF_DESCR)(&Com_Buf[i]))->bInterfaceProtocol <= 2)
+        if (((USB_ITF_DESCR *)(&Com_Buf[i]))->bInterfaceSubClass == 0x03) // MIDI Streaming
         {
-          if (((PUSB_ITF_DESCR)(&Com_Buf[i]))->bInterfaceProtocol == 0x01) // Keyboard
-          {
-            HostCtl[index].Interface[num].Type = DEC_KEY;
-            HID_SetIdle(ep0_size, num, 0, 0);
-          }
-          else if (((PUSB_ITF_DESCR)(&Com_Buf[i]))->bInterfaceProtocol == 0x02) // Mouse
-          {
-            HostCtl[index].Interface[num].Type = DEC_MOUSE;
-            HID_SetIdle(ep0_size, num, 0, 0);
-          }
+          HostCtl[index].Interface[num].Type = DEC_MIDI;
           s = ERR_SUCCESS;
           i += Com_Buf[i];
           innum = 0;
@@ -402,14 +395,14 @@ uint8_t KM_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
               if (Com_Buf[i + 1] == DEF_DECR_ENDPOINT)
               {
                 /* Save endpoint related information (endpoint address, attribute, max packet size, polling interval) */
-                if (((PUSB_ENDP_DESCR)(&Com_Buf[i]))->bEndpointAddress & 0x80)
+                if (((USB_ENDP_DESCR *)(&Com_Buf[i]))->bEndpointAddress & 0x80)
                 {
                   /* IN */
-                  HostCtl[index].Interface[num].InEndpAddr[innum] = ((PUSB_ENDP_DESCR)(&Com_Buf[i]))->bEndpointAddress & 0x0F;
-                  HostCtl[index].Interface[num].InEndpType[innum] = ((PUSB_ENDP_DESCR)(&Com_Buf[i]))->bmAttributes;
-                  HostCtl[index].Interface[num].InEndpSize[innum] = ((PUSB_ENDP_DESCR)(&Com_Buf[i]))->wMaxPacketSizeL +
-                                                                    (uint16_t)((((PUSB_ENDP_DESCR)(&Com_Buf[i]))->wMaxPacketSizeH) << 8);
-                  HostCtl[index].Interface[num].InEndpInterval[innum] = ((PUSB_ENDP_DESCR)(&Com_Buf[i]))->bInterval;
+                  HostCtl[index].Interface[num].InEndpAddr[innum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bEndpointAddress & 0x0F;
+                  HostCtl[index].Interface[num].InEndpType[innum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bmAttributes;
+                  HostCtl[index].Interface[num].InEndpSize[innum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->wMaxPacketSizeL +
+                                                                    (uint16_t)((((USB_ENDP_DESCR *)(&Com_Buf[i]))->wMaxPacketSizeH) << 8);
+                  HostCtl[index].Interface[num].InEndpInterval[innum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bInterval;
                   HostCtl[index].Interface[num].InEndpNum++;
 
                   innum++;
@@ -417,10 +410,10 @@ uint8_t KM_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
                 else
                 {
                   /* OUT */
-                  HostCtl[index].Interface[num].OutEndpAddr[outnum] = ((PUSB_ENDP_DESCR)(&Com_Buf[i]))->bEndpointAddress & 0x0f;
-                  HostCtl[index].Interface[num].OutEndpType[outnum] = ((PUSB_ENDP_DESCR)(&Com_Buf[i]))->bmAttributes;
-                  HostCtl[index].Interface[num].OutEndpSize[outnum] = ((PUSB_ENDP_DESCR)(&Com_Buf[i]))->wMaxPacketSizeL +
-                                                                      (uint16_t)((((PUSB_ENDP_DESCR)(&Com_Buf[i]))->wMaxPacketSizeH) << 8);
+                  HostCtl[index].Interface[num].OutEndpAddr[outnum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bEndpointAddress & 0x0f;
+                  HostCtl[index].Interface[num].OutEndpType[outnum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->bmAttributes;
+                  HostCtl[index].Interface[num].OutEndpSize[outnum] = ((USB_ENDP_DESCR *)(&Com_Buf[i]))->wMaxPacketSizeL +
+                                                                      (uint16_t)((((USB_ENDP_DESCR *)(&Com_Buf[i]))->wMaxPacketSizeH) << 8);
                   HostCtl[index].Interface[num].OutEndpNum++;
 
                   outnum++;
@@ -428,23 +421,11 @@ uint8_t KM_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
 
                 i += Com_Buf[i];
               }
-              else if (Com_Buf[i + 1] == DEF_DECR_HID)
-              {
-                /* Save the current interface HID report descriptor length */
-                HostCtl[index].Interface[num].HidDescLen = ((PUSB_HID_DESCR)(&Com_Buf[i]))->wDescriptorLengthL |
-                                                           ((uint16_t)(((PUSB_HID_DESCR)(&Com_Buf[i]))->wDescriptorLengthH) << 8);
-                i += Com_Buf[i];
-              }
               else
               {
                 i += Com_Buf[i];
               }
             }
-          }
-
-          if ((outnum == 1) && (HostCtl[index].Interface[num].Type == DEC_KEY))
-          {
-            HostCtl[index].Interface[num].SetReport_Swi = 0xFF;
           }
         }
         else
@@ -474,247 +455,26 @@ uint8_t KM_AnalyzeConfigDesc(uint8_t index, uint8_t ep0_size)
 }
 
 /*********************************************************************
- * @fn      KM_AnalyzeHidReportDesc
+ * @fn      USBH_EnumMidiDevice
  *
- * @brief   Analyze keyboard and mouse report descriptor.
- *
- * @para    index: USB host port
- *
- * @return  The result of the analysis.
- */
-void KM_AnalyzeHidReportDesc(uint8_t index, uint8_t intf_num)
-{
-  uint8_t id = 0x00;
-  uint8_t led = 0x00;
-  uint8_t size, type, tag;
-  uint8_t report_size;
-  uint8_t report_cnt;
-  uint16_t report_bits;
-
-  uint16_t i = 0;
-
-  /* Usage Page(Generic Desktop), Usage(Kyeboard) */
-  if ((Com_Buf[i + 0] == 0x05) && (Com_Buf[i + 1] == 0x01) &&
-      (Com_Buf[i + 2] == 0x09) && (Com_Buf[i + 3] == 0x06))
-  {
-    i += 4;
-    report_size = 0;
-    report_cnt = 0;
-    report_bits = 0;
-
-    while (i < HostCtl[index].Interface[intf_num].HidDescLen)
-    {
-      /* Item Size, Item Type, Item Tag */
-      size = Com_Buf[i] & 0x03;
-      type = Com_Buf[i] & 0x0C;
-      tag = Com_Buf[i] & 0xF0;
-
-      switch (type)
-      {
-      /* MAIN */
-      case 0x00:
-        switch (tag)
-        {
-        /* Output */
-        case 0x90:
-          if (led)
-          {
-            report_bits += report_cnt * report_size;
-
-            /* Save report ID for output */
-            if ((id != 0) && (HostCtl[index].Interface[intf_num].IDFlag == 0))
-            {
-              HostCtl[index].Interface[intf_num].IDFlag = 1;
-              HostCtl[index].Interface[intf_num].ReportID = id;
-            }
-          }
-          i++;
-          break;
-
-        default:
-          i++;
-          break;
-        }
-        break;
-
-      /* Global */
-      case 0x04:
-        switch (tag)
-        {
-        /* Report ID */
-        case 0x80:
-          i++;
-          id = Com_Buf[i];
-          break;
-
-        /* Report Count */
-        case 0x90:
-          i++;
-          report_cnt = Com_Buf[i];
-          break;
-
-        /* Report Size */
-        case 0x70:
-          i++;
-          report_size = Com_Buf[i];
-          break;
-
-        /* Usage Page */
-        case 0x00:
-          i++;
-          if (Com_Buf[i] == 0x08) // LED
-          {
-            led = 1;
-          }
-          else
-          {
-            led = 0;
-          }
-          break;
-
-        default:
-          i++;
-          break;
-        }
-        break;
-
-      /* Local */
-      case 0x08:
-        switch (tag)
-        {
-        /* Usage Minimum */
-        case 0x10:
-          i++;
-          if (led)
-          {
-            HostCtl[index].Interface[intf_num].LED_Usage_Min = Com_Buf[i];
-          }
-          break;
-
-        /* Usage Maximum */
-        case 0x20:
-          i++;
-          if (led)
-          {
-            HostCtl[index].Interface[intf_num].LED_Usage_Max = Com_Buf[i];
-          }
-          break;
-
-        default:
-          i++;
-          break;
-        }
-        break;
-
-      default:
-        i++;
-        break;
-      }
-      i += size;
-    }
-
-    if (report_bits == 8)
-    {
-      if (HostCtl[index].Interface[intf_num].SetReport_Swi == 1)
-      {
-        HostCtl[index].Interface[intf_num].SetReport_Swi = 1;
-      }
-    }
-    else
-    {
-      HostCtl[index].Interface[intf_num].SetReport_Swi = 0;
-    }
-  }
-}
-
-/*********************************************************************
- * @fn      KM_DealHidReportDesc
- *
- * @brief   Get and analyze keyboard and mouse report descriptor.
+ * @brief   Further enumerate MIDI device.
  *
  * @para    index: USB host port
  *
- * @return  The result of the acquisition and analysis.
+ * @return  The result of the further enumeration.
  */
-uint8_t KM_DealHidReportDesc(uint8_t index, uint8_t ep0_size)
-{
-  uint8_t s;
-  uint8_t num, num_tmp;
-  uint8_t getrep_cnt;
-#if DEF_DEBUG_PRINTF
-  uint16_t i;
-#endif
-
-  getrep_cnt = 0;
-  num_tmp = HostCtl[index].InterfaceNum;
-  while (num_tmp)
-  {
-    num = HostCtl[index].InterfaceNum - num_tmp;
-    if (HostCtl[index].Interface[num].HidDescLen)
-    {
-    GETREP_START:
-      getrep_cnt++;
-
-      /* Get HID report descriptor */
-      DUG_PRINTF("Get Interface%x RepDesc: ", num);
-      s = HID_GetHidDesr(ep0_size, num, Com_Buf, &HostCtl[index].Interface[num].HidDescLen);
-      if (s == ERR_SUCCESS)
-      {
-        /* Print HID report descriptor */
-#if DEF_DEBUG_PRINTF
-        for (i = 0; i < HostCtl[index].Interface[num].HidDescLen; i++)
-        {
-          DUG_PRINTF("%02x ", Com_Buf[i]);
-        }
-        DUG_PRINTF("\r\n");
-#endif
-
-        /* Analyze Report Descriptor */
-        KM_AnalyzeHidReportDesc(index, num);
-
-        num_tmp--;
-      }
-      else
-      {
-        DUG_PRINTF("Err(%02x)\r\n", s);
-        if (getrep_cnt <= 5)
-        {
-          goto GETREP_START;
-        }
-
-        return DEF_REP_DESCR_GETFAIL;
-      }
-    }
-    else
-    {
-      num_tmp--;
-    }
-  }
-
-  return s;
-}
-
-/*********************************************************************
- * @fn      USBH_EnumHidDevice
- *
- * @brief   Enumerate HID device.
- *
- * @para    index: USB host port
- *
- * @return  The result of the enumeration.
- */
-uint8_t USBH_EnumHidDevice(uint8_t index, uint8_t ep0_size)
+uint8_t USBH_EnumMidiDevice(uint8_t index, uint8_t ep0_size)
 {
   uint8_t s;
 #if DEF_DEBUG_PRINTF
   uint8_t i;
 #endif
 
-  DUG_PRINTF("Enum Hid:\r\n");
+  DUG_PRINTF("Enum MIDI Device:\r\n");
 
-  /* Analyze HID class device configuration descriptor and save relevant parameters */
+  /* Analyze MIDI class device configuration descriptor and save relevant parameters */
   DUG_PRINTF("Analyze CfgDesc: ");
-  s = KM_AnalyzeConfigDesc(index, ep0_size);
+  s = MIDI_AnalyzeConfigDesc(index, ep0_size);
   if (s == ERR_SUCCESS)
   {
     DUG_PRINTF("OK\r\n");
@@ -747,17 +507,14 @@ uint8_t USBH_EnumHidDevice(uint8_t index, uint8_t ep0_size)
     }
   }
 
-  /* Get HID report descriptor */
-  s = KM_DealHidReportDesc(index, ep0_size);
-
-  /* Get USB vendor string descriptor  */
+  /* Get the string descriptor contained in the device descriptor if it exists */
   if (DevDesc_Buf[14])
   {
     DUG_PRINTF("Get StringDesc1: ");
     s = USBFSH_GetStrDescr(ep0_size, DevDesc_Buf[14], Com_Buf);
     if (s == ERR_SUCCESS)
     {
-      /* Print USB vendor string descriptor */
+      /* Print the string descriptor contained in the device descriptor */
 #if DEF_DEBUG_PRINTF
       for (i = 0; i < Com_Buf[0]; i++)
       {
@@ -772,14 +529,14 @@ uint8_t USBH_EnumHidDevice(uint8_t index, uint8_t ep0_size)
     }
   }
 
-  /* Get USB product string descriptor */
+  /* Get the product string descriptor if it exists */
   if (DevDesc_Buf[15])
   {
     DUG_PRINTF("Get StringDesc2: ");
     s = USBFSH_GetStrDescr(ep0_size, DevDesc_Buf[15], Com_Buf);
     if (s == ERR_SUCCESS)
     {
-      /* Print USB product string descriptor */
+      /* Print the product string descriptor */
 #if DEF_DEBUG_PRINTF
       for (i = 0; i < Com_Buf[0]; i++)
       {
@@ -794,7 +551,7 @@ uint8_t USBH_EnumHidDevice(uint8_t index, uint8_t ep0_size)
     }
   }
 
-  return s;
+  return ERR_SUCCESS;
 }
 
 void USBH_MainDeal(void)
@@ -810,6 +567,9 @@ void USBH_MainDeal(void)
   {
     DUG_PRINTF("USB Port Dev In.\r\n");
 
+    // Blink LED rapidly to indicate device connection
+    LED_Blink(3, 50);
+
     /* Set root device state parameters */
     RootHubDev.bStatus = ROOT_DEV_CONNECTED;
     RootHubDev.DeviceIndex = DEF_USBFS_PORT_INDEX * DEF_ONE_USB_SUP_DEV_TOTAL;
@@ -817,15 +577,21 @@ void USBH_MainDeal(void)
     s = USBH_EnumRootDevice(); // Simply enumerate root device
     if (s == ERR_SUCCESS)
     {
-      if (RootHubDev.bType == USB_DEV_CLASS_HID) // Further enumerate it if this device is a HID device
+      if (RootHubDev.bType == USB_DEV_CLASS_AUDIO) // Further enumerate it if this device is a MIDI device
       {
-        DUG_PRINTF("Root Device Is HID. ");
+        DUG_PRINTF("Root Device Is MIDI Device.\r\n");
 
-        s = USBH_EnumHidDevice(RootHubDev.DeviceIndex, RootHubDev.bEp0MaxPks);
+        // Blink LED to indicate MIDI device detection
+        LED_Blink(5, 100);
+
+        s = USBH_EnumMidiDevice(RootHubDev.DeviceIndex, RootHubDev.bEp0MaxPks);
         DUG_PRINTF("Further Enum Result: ");
         if (s == ERR_SUCCESS)
         {
           DUG_PRINTF("OK\r\n");
+
+          // Blink LED rapidly to indicate successful MIDI enumeration
+          LED_Blink(10, 50);
 
           /* Set the connection status of the device  */
           RootHubDev.bStatus = ROOT_DEV_SUCCESS;
@@ -834,25 +600,37 @@ void USBH_MainDeal(void)
         {
           DUG_PRINTF("Err(%02x)\r\n", s);
 
+          // Blink LED slowly to indicate enumeration failure
+          LED_Blink(2, 500);
+
           RootHubDev.bStatus = ROOT_DEV_FAILED;
         }
       }
-      else // Detect that this device is a NON-HID device
+      else // Detect that this device is a NON-MIDI device
       {
         DUG_PRINTF("Root Device Is ");
         switch (RootHubDev.bType)
         {
         case USB_DEV_CLASS_STORAGE:
-          DUG_PRINTF("Storage. ");
+          DUG_PRINTF("Storage Device.\r\n");
           break;
         case USB_DEV_CLASS_PRINTER:
-          DUG_PRINTF("Printer. ");
+          DUG_PRINTF("Printer Device.\r\n");
+          break;
+        case USB_DEV_CLASS_HID:
+          DUG_PRINTF("HID Device.\r\n");
           break;
         case DEF_DEV_TYPE_UNKNOWN:
-          DUG_PRINTF("Unknown. ");
+          DUG_PRINTF("Unknown Device.\r\n");
+          break;
+        default:
+          DUG_PRINTF("Other Type Device.\r\n");
           break;
         }
         DUG_PRINTF("End Enum.\r\n");
+
+        // Blink LED to indicate non-MIDI device
+        LED_Blink(2, 200);
 
         RootHubDev.bStatus = ROOT_DEV_SUCCESS;
       }
@@ -861,6 +639,10 @@ void USBH_MainDeal(void)
     {
       /* Enumeration failed */
       DUG_PRINTF("Enum Fail with Error Code:%x\r\n", s);
+
+      // Blink LED slowly to indicate enumeration failure
+      LED_Blink(3, 500);
+
       RootHubDev.bStatus = ROOT_DEV_FAILED;
     }
   }
@@ -868,18 +650,21 @@ void USBH_MainDeal(void)
   {
     DUG_PRINTF("USB Port Dev Out.\r\n");
 
+    // Blink LED to indicate device disconnection
+    LED_Blink(2, 100);
+
     /* Clear parameters */
     index = RootHubDev.DeviceIndex;
     memset(&RootHubDev.bStatus, 0, sizeof(ROOT_HUB_DEVICE));
     memset(&HostCtl[index].InterfaceNum, 0, sizeof(HOST_CTL));
   }
 
-  /* Get the data of the HID device connected to the USB host port */
+  /* Get the data of the MIDI device connected to the USB host port */
   if (RootHubDev.bStatus >= ROOT_DEV_SUCCESS)
   {
     index = RootHubDev.DeviceIndex;
 
-    if (RootHubDev.bType == USB_DEV_CLASS_HID)
+    if (RootHubDev.bType == USB_DEV_CLASS_AUDIO)
     {
       for (intf_num = 0; intf_num < HostCtl[index].InterfaceNum; intf_num++)
       {
@@ -895,63 +680,60 @@ void USBH_MainDeal(void)
                                    &HostCtl[index].Interface[intf_num].InEndpTog[in_num], Com_Buf, &len);
             if (s == ERR_SUCCESS)
             {
+              // Debug print
+              printf("MIDI IN: ");
               for (i = 0; i < len; i++)
               {
-#if DEF_DEBUG_PRINTF
-                DUG_PRINTF("%02x ", Com_Buf[i]);
-#endif
-                if (len >= 8)
+                printf("%02X ", Com_Buf[i]);
+
+                // Store MIDI data in buffer
+                if (MIDI_Data_State)
                 {
-                  if (KB_Data_State)
-                  {
-                    KB_Data_Buffer[i] = Com_Buf[i];
-                    KB_Data_Buffer_Full = 1;
-                  }
-                  else
-                  {
-                    KB_Data_Pack[i] = Com_Buf[i];
-                    KB_Data_Pack_Full = 1;
-                  }
+                  MIDI_Data_Buffer[i] = Com_Buf[i];
+                  MIDI_Data_Buffer_Full = 1;
+                }
+                else
+                {
+                  MIDI_Data_Pack[i] = Com_Buf[i];
+                  MIDI_Data_Pack_Full = 1;
                 }
               }
-#if DEF_DEBUG_PRINTF
-              DUG_PRINTF(" <--\r\n");
-#endif
+              printf("\r\n");
             }
             else if (s == ERR_USB_DISCON)
             {
               break;
             }
-            if (KB_Data_Pack_Full + KB_Data_Buffer_Full)
+
+            // Send MIDI data to the other side
+            if (MIDI_Data_Pack_Full + MIDI_Data_Buffer_Full)
             {
-              if (KB_Data_State)
+              if (MIDI_Data_State)
               {
-                s = USBD_ENDPx_DataUp(ENDP1, KB_Data_Buffer, sizeof(KB_Data_Buffer));
+                s = USBD_ENDPx_DataUp(ENDP1, MIDI_Data_Buffer, len);
               }
               else
               {
-                s = USBD_ENDPx_DataUp(ENDP1, KB_Data_Pack, sizeof(KB_Data_Pack));
+                s = USBD_ENDPx_DataUp(ENDP1, MIDI_Data_Pack, len);
               }
 
               if (s == NoREADY)
               {
-#if DEF_DEBUG_PRINTF
-                DUG_PRINTF("Busy \r\n");
-#endif
+                printf("Busy \r\n");
               }
               else
               {
-                if (KB_Data_State)
+                if (MIDI_Data_State)
                 {
-                  memset(KB_Data_Buffer, 0x00, sizeof(KB_Data_Buffer));
-                  KB_Data_State = 0;
-                  KB_Data_Buffer_Full = 0;
+                  memset(MIDI_Data_Buffer, 0x00, sizeof(MIDI_Data_Buffer));
+                  MIDI_Data_State = 0;
+                  MIDI_Data_Buffer_Full = 0;
                 }
                 else
                 {
-                  memset(KB_Data_Pack, 0x00, sizeof(KB_Data_Pack));
-                  KB_Data_State = 1;
-                  KB_Data_Pack_Full = 0;
+                  memset(MIDI_Data_Pack, 0x00, sizeof(MIDI_Data_Pack));
+                  MIDI_Data_State = 1;
+                  MIDI_Data_Pack_Full = 0;
                 }
               }
             }
