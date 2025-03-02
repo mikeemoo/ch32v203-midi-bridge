@@ -45,81 +45,8 @@ void LED_Init(void)
  */
 void Process_MIDI_Data(uint8_t *data, uint16_t len)
 {
-  /* Set flag for any data received - we'll blink the LED for any activity */
-  if (len > 0)
-  {
-    midi_note_received = 1;
-  }
-}
-
-/*********************************************************************
- * @fn      Test_LED
- *
- * @brief   Test LED functionality
- *
- * @return  none
- */
-void Test_LED(void)
-{
-  /* Simple test pattern to verify LED is working */
-  for (int i = 0; i < 5; i++)
-  {
-    GPIO_SetBits(GPIOA, GPIO_Pin_15);
-    Delay_Ms(100);
-    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-    Delay_Ms(100);
-  }
-}
-
-/*********************************************************************
- * @fn      Display_Device_Type
- *
- * @brief   Display device type using LED patterns
- *
- * @param   device_type - USB device type
- *
- * @return  none
- */
-void Display_Device_Type(uint8_t device_type)
-{
-  /* First turn LED off to signal start of indicator */
-  GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-  Delay_Ms(1000);
-
-  /* Display device type with a simple long duration */
-  switch (device_type)
-  {
-  case USB_DEV_CLASS_AUDIO: // Audio/MIDI device
-    /* 5 seconds on for Audio/MIDI */
-    GPIO_SetBits(GPIOA, GPIO_Pin_15);
-    Delay_Ms(5000);
-    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-    break;
-
-  case USB_DEV_CLASS_HID: // HID device
-    /* 10 seconds on for HID */
-    GPIO_SetBits(GPIOA, GPIO_Pin_15);
-    Delay_Ms(10000);
-    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-    break;
-
-  case USB_DEV_CLASS_STORAGE: // Storage device
-    /* 15 seconds on for Storage */
-    GPIO_SetBits(GPIOA, GPIO_Pin_15);
-    Delay_Ms(15000);
-    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-    break;
-
-  default: // Unknown or other device type
-    /* 20 seconds on for Unknown */
-    GPIO_SetBits(GPIOA, GPIO_Pin_15);
-    Delay_Ms(20000);
-    GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-    break;
-  }
-
-  /* Pause before returning to normal operation */
-  Delay_Ms(1000);
+  /* No LED blinking - just process the data silently */
+  /* This function can be used for any MIDI data processing if needed in the future */
 }
 
 /*********************************************************************
@@ -135,9 +62,6 @@ int main(void)
   Delay_Init();
   USART_Printf_Init(115200);
   LED_Init();
-
-  /* Test LED at startup */
-  Test_LED();
 
   /* Turn LED off after test */
   GPIO_ResetBits(GPIOA, GPIO_Pin_15);
@@ -168,82 +92,163 @@ int main(void)
   memset(&RootHubDev.bStatus, 0, sizeof(ROOT_HUB_DEVICE));
   memset(&HostCtl[DEF_USBFS_PORT_INDEX * DEF_ONE_USB_SUP_DEV_TOTAL].InterfaceNum, 0, DEF_ONE_USB_SUP_DEV_TOTAL * sizeof(HOST_CTL));
 
-  uint8_t last_status = 0xFF; // Initialize to invalid value to force first display
-  uint8_t last_type = 0xFF;   // Initialize to invalid value to force first display
-  uint8_t display_type = 0;   // Flag to indicate when to display device type
+  /* Variables for MIDI data bridging */
+  uint8_t host_to_device_data[64];
+  uint16_t host_to_device_len = 0;
+  uint8_t device_to_host_data[64];
+  uint16_t device_to_host_len = 0;
+  uint8_t host_to_device_ready = 0;
+  uint8_t device_to_host_ready = 0;
+
+  /* Variables to track USB device and host status */
+  uint8_t last_device_state = 0;
+  uint8_t last_host_state = 0;
+  uint8_t midi_bridge_active = 0;
 
   while (1)
   {
-    if (bDeviceState == CONFIGURED)
+    /* Check device state changes */
+    if (last_device_state != bDeviceState)
     {
-      /* Process USB host tasks */
-      USBH_MainDeal();
+      last_device_state = bDeviceState;
 
-      /* Check if device status or type has changed */
-      if (RootHubDev.bStatus != last_status || RootHubDev.bType != last_type)
+      /* If device is configured, check if we can activate the bridge */
+      if (bDeviceState == CONFIGURED)
       {
-        /* If device is newly connected and enumerated */
-        if (RootHubDev.bStatus >= ROOT_DEV_SUCCESS &&
-            (last_status < ROOT_DEV_SUCCESS || last_type != RootHubDev.bType))
+        /* Device side is ready */
+        if (RootHubDev.bStatus >= ROOT_DEV_SUCCESS && RootHubDev.bType == USB_DEV_CLASS_AUDIO)
         {
-          display_type = 1; // Display device type
+          /* Both host and device are ready - activate bridge */
+          midi_bridge_active = 1;
         }
-
-        last_status = RootHubDev.bStatus;
-        last_type = RootHubDev.bType;
       }
-
-      /* Display device type using LED if needed */
-      if (display_type)
+      else
       {
-        Display_Device_Type(RootHubDev.bType);
-        display_type = 0;
+        /* Device not configured - deactivate bridge */
+        midi_bridge_active = 0;
       }
+    }
 
-      /* Check USB host connection state */
-      if (RootHubDev.bStatus >= ROOT_DEV_SUCCESS)
+    /* Check host state changes */
+    if (last_host_state != RootHubDev.bStatus)
+    {
+      last_host_state = RootHubDev.bStatus;
+
+      /* If host has a device connected and it's a MIDI device */
+      if (RootHubDev.bStatus >= ROOT_DEV_SUCCESS && RootHubDev.bType == USB_DEV_CLASS_AUDIO)
       {
-        /* Device connected and enumerated successfully */
-        if (RootHubDev.bType == USB_DEV_CLASS_AUDIO)
+        /* Host side is ready */
+        if (bDeviceState == CONFIGURED)
         {
-          /* MIDI device detected - LED on */
-          GPIO_SetBits(GPIOA, GPIO_Pin_15);
+          /* Both host and device are ready - activate bridge */
+          midi_bridge_active = 1;
+        }
+      }
+      else
+      {
+        /* Host not ready - deactivate bridge */
+        midi_bridge_active = 0;
+      }
+    }
+
+    /* Process USB host tasks */
+    USBH_MainDeal();
+
+    if (midi_bridge_active)
+    {
+      /* BRIDGE PART 1: Host to Device */
+
+      /* Check if we have MIDI data from the host to send to the device */
+      if (MIDI_Data_Pack_Full || MIDI_Data_Buffer_Full)
+      {
+        /* Copy data from the appropriate buffer */
+        if (MIDI_Data_State)
+        {
+          /* Copy from secondary buffer */
+          memcpy(host_to_device_data, MIDI_Data_Buffer, sizeof(MIDI_Data_Buffer));
+          host_to_device_len = sizeof(MIDI_Data_Buffer);
+
+          /* Clear buffer */
+          memset(MIDI_Data_Buffer, 0, sizeof(MIDI_Data_Buffer));
+          MIDI_Data_Buffer_Full = 0;
         }
         else
         {
-          /* Non-MIDI device detected - LED off */
-          GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+          /* Copy from primary buffer */
+          memcpy(host_to_device_data, MIDI_Data_Pack, sizeof(MIDI_Data_Pack));
+          host_to_device_len = sizeof(MIDI_Data_Pack);
+
+          /* Clear buffer */
+          memset(MIDI_Data_Pack, 0, sizeof(MIDI_Data_Pack));
+          MIDI_Data_Pack_Full = 0;
+        }
+
+        /* Toggle buffer state */
+        MIDI_Data_State = !MIDI_Data_State;
+
+        /* Set flag to send data to device */
+        host_to_device_ready = 1;
+      }
+
+      /* Send MIDI data from host to device if available */
+      if (host_to_device_ready && bDeviceState == CONFIGURED)
+      {
+        /* Send data to the device side */
+        if (USBD_ENDPx_DataUp(ENDP1, host_to_device_data, host_to_device_len) == READY)
+        {
+          /* Data sent successfully */
+          host_to_device_ready = 0;
         }
       }
-      else
+
+      /* BRIDGE PART 2: Device to Host */
+
+      /* Check if we have data from the device ready to send to the host */
+      if (Device_MIDI_Data_Ready && !device_to_host_ready)
       {
-        /* No device or not enumerated - LED off */
-        GPIO_ResetBits(GPIOA, GPIO_Pin_15);
+        /* Get data from device buffer */
+        if (MIDI_GetDeviceData(device_to_host_data, &device_to_host_len))
+        {
+          /* Set flag to send data to host */
+          device_to_host_ready = 1;
+        }
       }
 
-      /* Check if MIDI note was received */
-      if (midi_note_received)
+      /* Send data to the host if available */
+      if (device_to_host_ready && RootHubDev.bStatus >= ROOT_DEV_SUCCESS &&
+          RootHubDev.bType == USB_DEV_CLASS_AUDIO)
       {
-        /* MIDI note received - toggle LED */
-        GPIO_WriteBit(GPIOA, GPIO_Pin_15, (BitAction)!GPIO_ReadOutputDataBit(GPIOA, GPIO_Pin_15));
+        uint8_t index = RootHubDev.DeviceIndex;
+        uint8_t status = 0;
 
-        /* Reset flag */
-        midi_note_received = 0;
+        /* Find the first OUT endpoint in the MIDI interface */
+        for (uint8_t intf_num = 0; intf_num < HostCtl[index].InterfaceNum; intf_num++)
+        {
+          for (uint8_t out_num = 0; out_num < HostCtl[index].Interface[intf_num].OutEndpNum; out_num++)
+          {
+            /* Send data to the host */
+            status = USBFSH_SendEndpData(HostCtl[index].Interface[intf_num].OutEndpAddr[out_num],
+                                         &HostCtl[index].Interface[intf_num].OutEndpTog[out_num],
+                                         device_to_host_data, device_to_host_len);
 
-        /* Small delay to make toggle visible */
-        Delay_Ms(100);
-      }
-      else
-      {
-        /* Small delay to prevent CPU hogging */
-        Delay_Ms(10);
+            if (status == ERR_SUCCESS)
+            {
+              /* Data sent successfully */
+              device_to_host_ready = 0;
+              break;
+            }
+          }
+
+          if (!device_to_host_ready)
+          {
+            break;
+          }
+        }
       }
     }
     else
     {
-      /* USB device not configured - LED off */
-      GPIO_ResetBits(GPIOA, GPIO_Pin_15);
-      Delay_Ms(500);
+      /* MIDI bridge not active - no LED activity */
     }
   }
 }

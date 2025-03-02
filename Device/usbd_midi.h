@@ -69,5 +69,11 @@ extern void TIM3_Init(uint16_t arr, uint16_t psc);
 uint8_t USBD_ENDPx_DataUp(uint8_t endp, uint8_t *pbuf, uint16_t len);
 void MIDI_ProcessPacket(uint8_t *data, uint16_t len);
 uint8_t MIDI_SendPacket(uint8_t *data, uint16_t len);
+void MIDI_PrepareDeviceData(uint8_t *data, uint16_t len);
+uint8_t MIDI_GetDeviceData(uint8_t *data, uint16_t *len);
+
+/* External variables */
+extern uint8_t Device_MIDI_Data[64];
+extern uint8_t Device_MIDI_Data_Ready;
 
 #endif

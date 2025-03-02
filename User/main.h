@@ -33,8 +33,25 @@
 /* Global variables for MIDI note detection */
 extern volatile uint8_t midi_note_received;
 
+/* External declarations for MIDI data buffers and state variables */
+extern uint8_t MIDI_Data_Pack[64];    /* Primary MIDI buffer */
+extern uint8_t MIDI_Data_Buffer[64];  /* Secondary MIDI buffer */
+extern uint8_t MIDI_Data_Pack_Full;   /* Primary MIDI buffer state */
+extern uint8_t MIDI_Data_Buffer_Full; /* Secondary MIDI buffer state */
+extern uint8_t MIDI_Data_State;       /* Current MIDI buffer */
+
+/* Device to Host MIDI Data Buffers */
+extern uint8_t Device_MIDI_Data[64];   /* Buffer for device-to-host data */
+extern uint8_t Device_MIDI_Data_Ready; /* Flag indicating data is ready to send */
+
 /* Function declarations */
 void LED_Init(void);
 void Process_MIDI_Data(uint8_t *data, uint16_t len);
+
+/* MIDI device functions */
+void MIDI_ProcessPacket(uint8_t *data, uint16_t len);
+uint8_t MIDI_SendPacket(uint8_t *data, uint16_t len);
+void MIDI_PrepareDeviceData(uint8_t *data, uint16_t len);
+uint8_t MIDI_GetDeviceData(uint8_t *data, uint16_t *len);
 
 #endif /* __MAIN_H */
