@@ -567,9 +567,6 @@ void USBH_MainDeal(void)
   {
     DUG_PRINTF("USB Port Dev In.\r\n");
 
-    // Blink LED rapidly to indicate device connection
-    LED_Blink(3, 50);
-
     /* Set root device state parameters */
     RootHubDev.bStatus = ROOT_DEV_CONNECTED;
     RootHubDev.DeviceIndex = DEF_USBFS_PORT_INDEX * DEF_ONE_USB_SUP_DEV_TOTAL;
@@ -581,17 +578,11 @@ void USBH_MainDeal(void)
       {
         DUG_PRINTF("Root Device Is MIDI Device.\r\n");
 
-        // Blink LED to indicate MIDI device detection
-        LED_Blink(5, 100);
-
         s = USBH_EnumMidiDevice(RootHubDev.DeviceIndex, RootHubDev.bEp0MaxPks);
         DUG_PRINTF("Further Enum Result: ");
         if (s == ERR_SUCCESS)
         {
           DUG_PRINTF("OK\r\n");
-
-          // Blink LED rapidly to indicate successful MIDI enumeration
-          LED_Blink(10, 50);
 
           /* Set the connection status of the device  */
           RootHubDev.bStatus = ROOT_DEV_SUCCESS;
@@ -599,9 +590,6 @@ void USBH_MainDeal(void)
         else if (s != ERR_USB_DISCON)
         {
           DUG_PRINTF("Err(%02x)\r\n", s);
-
-          // Blink LED slowly to indicate enumeration failure
-          LED_Blink(2, 500);
 
           RootHubDev.bStatus = ROOT_DEV_FAILED;
         }
@@ -629,9 +617,6 @@ void USBH_MainDeal(void)
         }
         DUG_PRINTF("End Enum.\r\n");
 
-        // Blink LED to indicate non-MIDI device
-        LED_Blink(2, 200);
-
         RootHubDev.bStatus = ROOT_DEV_SUCCESS;
       }
     }
@@ -640,18 +625,12 @@ void USBH_MainDeal(void)
       /* Enumeration failed */
       DUG_PRINTF("Enum Fail with Error Code:%x\r\n", s);
 
-      // Blink LED slowly to indicate enumeration failure
-      LED_Blink(3, 500);
-
       RootHubDev.bStatus = ROOT_DEV_FAILED;
     }
   }
   else if (s == ROOT_DEV_DISCONNECT)
   {
     DUG_PRINTF("USB Port Dev Out.\r\n");
-
-    // Blink LED to indicate device disconnection
-    LED_Blink(2, 100);
 
     /* Clear parameters */
     index = RootHubDev.DeviceIndex;

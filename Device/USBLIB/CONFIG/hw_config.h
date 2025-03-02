@@ -24,11 +24,4 @@ void Leave_LowPowerMode(void);
 void USB_Interrupts_Config(void);
 void USB_Port_Set(FunctionalState NewState, FunctionalState Pin_In_IPU);
 
-// LED control functions
-void LED_Init(void);
-void LED_On(void);
-void LED_Off(void);
-void LED_Toggle(void);
-void LED_Blink(uint8_t times, uint16_t interval);
-
 #endif /* __HW_CONFIG_H */

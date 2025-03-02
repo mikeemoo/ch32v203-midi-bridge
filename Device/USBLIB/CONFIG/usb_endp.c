@@ -57,9 +57,6 @@ void EP1_OUT_Callback(void)
   /* Get the received data buffer and update the counter */
   USB_Rx_Cnt = USB_SIL_Read(EP1_OUT, USB_Rx_Buffer);
 
-  /* Toggle LED to indicate MIDI data reception from host */
-  LED_Toggle();
-
   /* Process MIDI data */
   MIDI_ProcessPacket(USB_Rx_Buffer, USB_Rx_Cnt);
 
@@ -87,9 +84,6 @@ uint8_t USBD_ENDPx_DataUp(uint8_t endp, uint8_t *pbuf, uint16_t len)
       return USB_ERROR;
     }
 
-    /* Toggle LED to indicate MIDI data transmission to host */
-    LED_Toggle();
-
     USB_SIL_Write(EP1_IN, pbuf, len);
     USBD_Endp1_Busy = 1;
     SetEPTxStatus(ENDP1, EP_TX_VALID);
@@ -100,9 +94,6 @@ uint8_t USBD_ENDPx_DataUp(uint8_t endp, uint8_t *pbuf, uint16_t len)
     {
       return USB_ERROR;
     }
-
-    /* Toggle LED to indicate data transmission to host */
-    LED_Toggle();
 
     USB_SIL_Write(EP2_IN, pbuf, len);
     USBD_Endp2_Busy = 1;

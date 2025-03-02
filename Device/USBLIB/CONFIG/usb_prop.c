@@ -178,9 +178,6 @@ void USBD_Reset(void)
   pInformation->Current_Feature = 0;
   pInformation->Current_Interface = 0;
 
-  // Blink LED to indicate USB reset
-  LED_Blink(2, 50);
-
   SetBTABLE(BTABLE_ADDRESS);
 
   SetEPType(ENDP0, EP_CONTROL);

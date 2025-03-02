@@ -42,9 +42,6 @@ void MIDI_ProcessPacket(uint8_t *buf, uint16_t len)
   }
   printf("\r\n");
 
-  // Toggle LED to indicate MIDI data reception
-  LED_Toggle();
-
   // Store MIDI data in buffer
   if (MIDI_Data_State)
   {
